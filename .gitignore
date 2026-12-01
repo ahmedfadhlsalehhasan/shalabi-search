@@ -1,0 +1,9 @@
+dist/
+build/
+payload/
+*.syso
+*.res
+/app.rc
+/app.manifest
+/setup.rc
+/setup.manifest

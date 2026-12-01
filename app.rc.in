@@ -1,0 +1,28 @@
+#pragma code_page(65001)
+1 ICON "app.ico"
+1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION @VERC@
+PRODUCTVERSION @VERC@
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Shalabi"
+      VALUE "FileDescription", "Shalabi Search - instant file and folder search"
+      VALUE "FileVersion", "@VER@"
+      VALUE "InternalName", "ShalabiSearch"
+      VALUE "LegalCopyright", "Copyright (C) 2026 Shalabi"
+      VALUE "OriginalFilename", "ShalabiSearch.exe"
+      VALUE "ProductName", "Shalabi Search"
+      VALUE "ProductVersion", "@VER@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

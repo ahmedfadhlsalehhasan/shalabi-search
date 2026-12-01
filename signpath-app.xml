@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration "app": the GitHub artifact is a ZIP containing ShalabiSearch.exe -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="ShalabiSearch.exe" product-name="Shalabi Search">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
