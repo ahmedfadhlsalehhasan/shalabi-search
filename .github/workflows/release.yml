@@ -30,6 +30,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
 
       - name: Install tools (llvm-rc, Pillow)
         run: |
@@ -42,7 +43,7 @@ jobs:
           echo "VERSION=$V" >> "$GITHUB_ENV"
 
       - name: Build program
-        run: ./build.sh app
+        run: bash build.sh app
 
       - name: Upload program for signing
         id: app_artifact
@@ -76,7 +77,7 @@ jobs:
         run: |
           mkdir -p payload
           cp dist/ShalabiSearch.exe payload/ShalabiSearch.exe
-          ./build.sh installer
+          bash build.sh installer
 
       - name: Upload installer for signing
         id: setup_artifact
@@ -108,7 +109,7 @@ jobs:
 
       - name: Build Microsoft Store package (MSIX)
         if: env.MSIX_IDENTITY_NAME != ''
-        run: ./build.sh msix
+        run: bash build.sh msix
 
       - name: Collect release files
         run: |
