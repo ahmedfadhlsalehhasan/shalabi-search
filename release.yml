@@ -1,0 +1,141 @@
+name: Build and release
+
+# Builds Shalabi Search from this repository on GitHub's servers.
+# - Without SignPath settings: unsigned build (needed for the first release).
+# - With SignPath settings (after approval by SignPath Foundation): the program and
+#   the installer are signed. Each signing request must be approved in SignPath.
+# - With Microsoft Store settings: also builds the .msix package for Partner Center.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  SIGNPATH_ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+  MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+  MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+  MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install tools (llvm-rc, Pillow)
+        run: |
+          sudo apt-get update && sudo apt-get install -y llvm
+          pip install pillow
+
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="$(cat VERSION)"; fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Build program
+        run: ./build.sh app
+
+      - name: Upload program for signing
+        id: app_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: program-unsigned
+          path: dist/ShalabiSearch.exe
+          if-no-files-found: error
+
+      - name: Sign program (SignPath)
+        if: env.SIGNPATH_ORG != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: shalabi-search
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.app_artifact.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-app
+
+      - name: Use signed program
+        if: env.SIGNPATH_ORG != ''
+        run: |
+          f=$(find signed-app -name ShalabiSearch.exe | head -1)
+          if [ -z "$f" ]; then for z in signed-app/*.zip; do unzip -o "$z" -d signed-app; done; f=$(find signed-app -name ShalabiSearch.exe | head -1); fi
+          cp "$f" dist/ShalabiSearch.exe
+
+      - name: Build installer
+        run: |
+          mkdir -p payload
+          cp dist/ShalabiSearch.exe payload/ShalabiSearch.exe
+          ./build.sh installer
+
+      - name: Upload installer for signing
+        id: setup_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-unsigned
+          path: dist/ShalabiSearch-Setup.exe
+          if-no-files-found: error
+
+      - name: Sign installer (SignPath)
+        if: env.SIGNPATH_ORG != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: shalabi-search
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.setup_artifact.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-setup
+
+      - name: Use signed installer
+        if: env.SIGNPATH_ORG != ''
+        run: |
+          f=$(find signed-setup -name ShalabiSearch-Setup.exe | head -1)
+          if [ -z "$f" ]; then for z in signed-setup/*.zip; do unzip -o "$z" -d signed-setup; done; f=$(find signed-setup -name ShalabiSearch-Setup.exe | head -1); fi
+          cp "$f" dist/ShalabiSearch-Setup.exe
+
+      - name: Build Microsoft Store package (MSIX)
+        if: env.MSIX_IDENTITY_NAME != ''
+        run: ./build.sh msix
+
+      - name: Collect release files
+        run: |
+          mkdir -p release
+          cp dist/ShalabiSearch-Setup.exe "release/ShalabiSearch-${VERSION}-x64-Setup.exe"
+          cp dist/ShalabiSearch.exe "release/ShalabiSearch-${VERSION}-x64-portable.exe"
+          if [ -f dist/ShalabiSearch.msix ]; then cp dist/ShalabiSearch.msix "release/ShalabiSearch-${VERSION}-x64.msix"; fi
+          (cd release && sha256sum * > SHA256SUMS.txt)
+          ls -la release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShalabiSearch-${{ env.VERSION }}
+          path: release/*
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Shalabi Search ${{ env.VERSION }}
+          files: release/*
+          body: |
+            Shalabi Search (شلبي سيرش) – instant file and folder search for Windows.
+
+            - `ShalabiSearch-${{ env.VERSION }}-x64-Setup.exe` – installer
+            - `ShalabiSearch-${{ env.VERSION }}-x64-portable.exe` – portable program
+            - `SHA256SUMS.txt` – checksums
+
+            **Code signing policy:** see [README](../../#code-signing-policy).
+            Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
