@@ -200,7 +200,9 @@ func openOptions() {
 	s := optWork
 
 	// General
-	oCheck(0, "تشغيل كمسؤول (فهرسة فورية وتحديث لحظي، يُطبَّق عند إعادة التشغيل)", &s.RunAsAdmin)
+	if !isPackaged() {
+		oCheck(0, "تشغيل كمسؤول (فهرسة فورية وتحديث لحظي، يُطبَّق عند إعادة التشغيل)", &s.RunAsAdmin)
+	}
 	if isPackaged() {
 		oLabel(0, "للتشغيل مع ويندوز: إدارة المهام ← تطبيقات بدء التشغيل ← شلبي سيرش")
 	} else {

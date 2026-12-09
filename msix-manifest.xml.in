@@ -9,7 +9,7 @@
   <Identity Name="@NAME@" Publisher="@PUBLISHER@" Version="@VER@" ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>شلبي سيرش</DisplayName>
+    <DisplayName>Shalabi Search</DisplayName>
     <PublisherDisplayName>@PUBLISHER_DISPLAY_NAME@</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <Description>Shalabi Search - instant file and folder search</Description>
@@ -27,7 +27,7 @@
   <Applications>
     <Application Id="ShalabiSearch" Executable="ShalabiSearch.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="شلبي سيرش"
+        DisplayName="Shalabi Search"
         Description="بحث فوري عن الملفات والمجلدات - Shalabi Search"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -44,6 +44,5 @@
 
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
-    <rescap:Capability Name="allowElevation" />
   </Capabilities>
 </Package>

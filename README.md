@@ -12,12 +12,42 @@ your drives appears immediately.
 - Search as you type, multiple words, exclusions (`!word`), exact phrases, wildcards (`*.pdf`), `ext:`, `file:`,
   `folder:`, path search and regular expressions.
 - Arabic-aware matching: ignores diacritics (tashkeel) and treats أ إ آ ا, ة ه and ى ي as the same letter.
+- Everything-style search functions: dates (`dm:today`, `dc:thisweek`, `dm:2026-01-01..2026-03-31`), sizes (`size:>10mb`, `size:large`), drives (`c:`, `c:|d:`, `!c:`) and folders (`under:d:\projects`, `parent:c:\users`), also from the Search menu with a date-range picker and a folder picker.
 - Filters (audio, video, pictures, documents, archives, executables, folders), sortable columns, bookmarks,
   search history, CSV/TXT export.
 - Preview pane (Alt+P) using the same Windows preview handlers as File Explorer.
 - Options: start with Windows, tray icon, global hotkey, File Explorer folder menu, included drives,
   extra folders, excluded folders and files.
 - Arabic user interface.
+
+## Search syntax
+
+| Syntax | Meaning |
+|---|---|
+| `word1 word2` | name contains both words |
+| `!word` | exclude |
+| `"exact phrase"` | exact phrase |
+| `*.pdf`, `photo??.jpg` | wildcards |
+| `ext:pdf;docx` | extensions |
+| `file:` / `folder:` | files only / folders only |
+| `a\|b` | either `a` or `b` (e.g. `c:\|d:`) |
+| `c:` | only drive C |
+| `under:d:\projects` | inside a folder and all its subfolders |
+| `parent:c:\users\me` | directly inside a folder |
+| `path:word` | word anywhere in the full path |
+| `startwith:abc` / `endwith:abc` | name starts / ends with |
+| `dm:` `dc:` `da:` | date modified / created / accessed |
+| `dm:today` `dm:yesterday` `dm:thisweek` `dm:lastweek` `dm:thismonth` `dm:lastmonth` `dm:thisyear` `dm:lastyear` | calendar periods (the week starts on Saturday) |
+| `dm:last7days` `dm:past2weeks` `dm:last3months` | rolling periods |
+| `dm:2026` `dm:2026-12` `dm:2026-12-09` `dm:9/12/2026` | a year, month or day |
+| `dm:>2026-01-01` `dm:<=2025` `dm:2026-01-01..2026-03-31` | comparisons and ranges |
+| `size:>10mb` `size:<500kb` `size:1mb..5mb` | sizes |
+| `size:empty` `tiny` `small` `medium` `large` `huge` `gigantic` | size groups |
+| `regex:^IMG_\d+` | regular expression |
+
+Arabic keywords also work: `dm:اليوم`, `dm:أمس`, `dm:الأسبوع`, `dm:الشهر`, `dm:السنة`, `حجم:كبير`, `داخل:d:\مشاريع`.
+
+Example: `تقرير ext:pdf dm:thismonth d:`
 
 ## Download
 

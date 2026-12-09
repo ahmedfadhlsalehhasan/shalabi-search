@@ -214,7 +214,8 @@ func main() {
 
 	settings = loadSettings()
 	isAdmin = call(pIsUserAnAdmin) != 0
-	if settings.RunAsAdmin && !isAdmin && !noElevate {
+	if settings.RunAsAdmin && !isAdmin && !noElevate && !isPackaged() {
+		// the Store build has no allowElevation capability, so it never relaunches elevated
 		// same as Everything's "Run as administrator" option
 		exe, _ := os.Executable()
 		params := "-noelevate"
@@ -231,7 +232,7 @@ func main() {
 	}
 	call(pSetProcessDPIAware)
 	call(pCoInitializeEx, 0, 2)
-	icc := INITCOMMONCONTROLSEX{DwSize: 8, DwICC: 0x1 | 0x4 | 0x8 | 0x4000}
+	icc := INITCOMMONCONTROLSEX{DwSize: 8, DwICC: 0x1 | 0x4 | 0x8 | 0x100 | 0x4000}
 	call(pInitCommonControlsEx, uintptr(unsafe.Pointer(&icc)))
 	hdc := call(pGetDC, 0)
 	dpi = int32(call(pGetDeviceCaps, hdc, 90))
@@ -306,6 +307,14 @@ func main() {
 				continue
 			}
 			if call(pIsDialogMessageW, hOpt, uintptr(unsafe.Pointer(&m))) != 0 {
+				continue
+			}
+		} else if hDate != 0 && (m.Hwnd == hDate || call(pIsChild, hDate, m.Hwnd) != 0) {
+			if m.Message == WM_KEYDOWN && m.WParam == VK_ESCAPE {
+				closeDatePicker(false)
+				continue
+			}
+			if call(pIsDialogMessageW, hDate, uintptr(unsafe.Pointer(&m))) != 0 {
 				continue
 			}
 		} else if handleKey(&m) {
@@ -918,6 +927,8 @@ func buildMenu() {
 		appendMenu(mSearch, MF_STRING|MFT_RADIOCHECK|chk(settings.Filter == i), uintptr(cmdFilter0+i), f.name)
 	}
 	appendMenu(mSearch, MF_SEPARATOR, 0, "")
+	addSearchMenus(mSearch)
+	appendMenu(mSearch, MF_SEPARATOR, 0, "")
 	mHist := call(pCreatePopupMenu)
 	if len(settings.History) == 0 {
 		appendMenu(mHist, MF_STRING|MF_GRAYED, 0, "(فارغ)")
@@ -944,6 +955,7 @@ func buildMenu() {
 
 	mHelp := call(pCreatePopupMenu)
 	appendMenu(mHelp, MF_STRING, cmdHelp, "طريقة البحث")
+	appendMenu(mHelp, MF_STRING, cmdSyntax, "رموز البحث (التاريخ، الحجم، الأقراص، المجلدات)")
 	appendMenu(mHelp, MF_STRING, cmdAbout, "حول شلبي سيرش")
 
 	appendMenu(menu, MF_POPUP, mFile, "ملف")
@@ -1726,7 +1738,9 @@ func showContextMenu() {
 	m := call(pCreatePopupMenu)
 	appendMenu(m, MF_STRING, cmdOpen, "فتح")
 	appendMenu(m, MF_STRING, cmdOpenWith, "فتح باستخدام...")
-	appendMenu(m, MF_STRING, cmdRunAs, "تشغيل كمسؤول")
+	if !isPackaged() {
+		appendMenu(m, MF_STRING, cmdRunAs, "تشغيل كمسؤول")
+	}
 	appendMenu(m, MF_STRING, cmdOpenLoc, "فتح موقع الملف")
 	appendMenu(m, MF_SEPARATOR, 0, "")
 	appendMenu(m, MF_STRING, cmdCopyPath, "نسخ المسار الكامل\tCtrl+C")
@@ -1761,6 +1775,11 @@ const helpText = `البحث يتم فوراً أثناء الكتابة.
 البحث في المسار:   users\desktop   (أي كلمة تحتوي على \ )
 تعبير نمطي:   regex:^IMG_\d+\.jpg$   (أو فعّل Regex من قائمة بحث)
 
+التاريخ:   dm:today   dm:thisweek   dm:2026-12-09   dm:2026-01-01..2026-03-31
+الحجم:   size:>10mb   size:large
+الأقراص والمجلدات:   c:   c:|d:   !c:   under:d:\مشاريع   parent:c:\users
+(كل الرموز في: مساعدة ← رموز البحث، أو اختر من قائمة بحث ← تاريخ التعديل / الحجم / القرص / المجلد)
+
 قائمة بحث: مطابقة حالة الأحرف، الكلمة كاملة، المسار، التشكيل، توحيد الحروف العربية، والفلاتر (صوت، صور، فيديو، مستندات...).
 المفضلة: احفظ أي بحث مع إعداداته وارجع له بنقرة.
 
@@ -1773,6 +1792,9 @@ Ctrl+T دائماً في المقدمة      Alt+P جزء المعاينة
 F5 إعادة الفهرسة      Esc مسح البحث`
 
 func onCommand(id int) {
+	if searchToolCommand(id) {
+		return
+	}
 	switch {
 	case id >= cmdFilter0 && id < cmdFilter0+len(filterDefs):
 		settings.Filter = id - cmdFilter0

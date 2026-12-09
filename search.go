@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -20,6 +21,12 @@ const (
 	tPathWild
 	tExt
 	tRegex
+	tDrive  // path starts with s ("c:\")
+	tParent // direct parent folder equals s
+	tUnder  // anywhere below folder s
+	tStart  // name starts with s
+	tEnd    // name ends with s
+	tOr     // any of alts
 )
 
 type term struct {
@@ -28,6 +35,7 @@ type term struct {
 	s    string
 	exts []string
 	re   *regexp.Regexp
+	alts []term
 }
 
 // SearchOptions are the "Search" menu toggles.
@@ -63,6 +71,7 @@ type query struct {
 	onlyFiles bool
 	onlyDirs  bool
 	re        *regexp.Regexp // whole-query regex mode
+	meta      []metaTerm     // dates and sizes, checked after the name terms
 	err       string
 }
 
@@ -118,6 +127,7 @@ func parseQuery(text string, o SearchOptions) query {
 		}
 		return res
 	}
+	now := time.Now()
 	for _, tok := range tokenize(text) {
 		neg := false
 		if strings.HasPrefix(tok, "!") && len(tok) > 1 {
@@ -125,23 +135,26 @@ func parseQuery(text string, o SearchOptions) query {
 			tok = tok[1:]
 		}
 		lt := strings.ToLower(tok)
+		// date and size functions
+		if k, v, ok := strings.Cut(lt, ":"); ok && v != "" {
+			if f, isDate := dateFields[k]; isDate {
+				if mt, ok := parseDateTerm(f, v, neg, now); ok {
+					res.meta = append(res.meta, mt)
+				} else {
+					res.err = "تاريخ غير مفهوم: " + v
+				}
+				continue
+			}
+			if k == "size" || k == "حجم" {
+				if mt, ok := parseSizeTerm(v, neg); ok {
+					res.meta = append(res.meta, mt)
+				} else {
+					res.err = "حجم غير مفهوم: " + v
+				}
+				continue
+			}
+		}
 		switch {
-		case strings.HasPrefix(lt, "ext:"):
-			var exts []string
-			for _, e := range splitList(lt[4:]) {
-				exts = append(exts, strings.TrimPrefix(e, "."))
-			}
-			if len(exts) > 0 {
-				res.terms = append(res.terms, term{kind: tExt, neg: neg, exts: exts})
-			}
-			continue
-		case strings.HasPrefix(lt, "regex:"):
-			if re, err := compileRe(tok[6:], o); err == nil {
-				res.terms = append(res.terms, term{kind: tRegex, neg: neg, re: re})
-			} else {
-				res.err = "تعبير نمطي غير صحيح"
-			}
-			continue
 		case strings.HasPrefix(lt, "file:"):
 			res.onlyFiles = true
 			tok = tok[5:]
@@ -152,26 +165,87 @@ func parseQuery(text string, o SearchOptions) query {
 		if tok == "" {
 			continue
 		}
-		s := foldStr(tok, !o.Case, !o.Diacritics, o.NormArabic)
-		t := term{neg: neg, s: s}
-		wild := strings.ContainsAny(s, "*?")
-		path := strings.Contains(s, `\`) || strings.Contains(s, "/")
-		if path {
-			t.s = strings.ReplaceAll(s, "/", `\`)
+		// a|b|c : any of the alternatives
+		if strings.Contains(tok, "|") && !strings.HasPrefix(strings.ToLower(tok), "regex:") {
+			or := term{kind: tOr, neg: neg}
+			for _, a := range strings.Split(tok, "|") {
+				if a == "" {
+					continue
+				}
+				if t, ok := parseTerm(a, false, o, &res); ok {
+					or.alts = append(or.alts, t)
+				}
+			}
+			if len(or.alts) > 0 {
+				res.terms = append(res.terms, or)
+			}
+			continue
 		}
-		switch {
-		case path && wild:
-			t.kind = tPathWild
-		case path:
-			t.kind = tPath
-		case wild:
-			t.kind = tWild
-		default:
-			t.kind = tSub
+		if t, ok := parseTerm(tok, neg, o, &res); ok {
+			res.terms = append(res.terms, t)
 		}
-		res.terms = append(res.terms, t)
 	}
 	return res
+}
+
+func parseTerm(tok string, neg bool, o SearchOptions, res *query) (term, bool) {
+	lt := strings.ToLower(tok)
+	if d, ok := isDriveToken(tok); ok {
+		return term{kind: tDrive, neg: neg, s: d}, true
+	}
+	if k, v, ok := strings.Cut(lt, ":"); ok && v != "" {
+		switch k {
+		case "ext", "امتداد":
+			var exts []string
+			for _, e := range splitList(v) {
+				exts = append(exts, strings.TrimPrefix(e, "."))
+			}
+			return term{kind: tExt, neg: neg, exts: exts}, len(exts) > 0
+		case "regex":
+			re, err := compileRe(tok[6:], o)
+			if err != nil {
+				res.err = "تعبير نمطي غير صحيح"
+				return term{}, false
+			}
+			return term{kind: tRegex, neg: neg, re: re}, true
+		case "parent", "infolder", "مجلد":
+			return term{kind: tParent, neg: neg, s: cleanDir(tok[len(k)+1:])}, true
+		case "under", "داخل":
+			d := cleanDir(tok[len(k)+1:])
+			if !strings.HasSuffix(d, `\`) {
+				d += `\`
+			}
+			return term{kind: tUnder, neg: neg, s: d}, true
+		case "startwith", "يبدأ":
+			return term{kind: tStart, neg: neg, s: foldStr(tok[len(k)+1:], !o.Case, !o.Diacritics, o.NormArabic)}, true
+		case "endwith", "ينتهي":
+			return term{kind: tEnd, neg: neg, s: foldStr(tok[len(k)+1:], !o.Case, !o.Diacritics, o.NormArabic)}, true
+		case "path", "مسار":
+			s := strings.ReplaceAll(foldStr(tok[len(k)+1:], !o.Case, !o.Diacritics, o.NormArabic), "/", `\`)
+			if strings.ContainsAny(s, "*?") {
+				return term{kind: tPathWild, neg: neg, s: s}, true
+			}
+			return term{kind: tPath, neg: neg, s: s}, true
+		}
+	}
+	s := foldStr(tok, !o.Case, !o.Diacritics, o.NormArabic)
+	t := term{neg: neg, s: s}
+	wild := strings.ContainsAny(s, "*?")
+	path := strings.Contains(s, `\`) || strings.Contains(s, "/")
+	if path {
+		t.s = strings.ReplaceAll(s, "/", `\`)
+	}
+	switch {
+	case path && wild:
+		t.kind = tPathWild
+	case path:
+		t.kind = tPath
+	case wild:
+		t.kind = tWild
+	default:
+		t.kind = tSub
+	}
+	return t, true
 }
 
 type matcher struct {
@@ -242,56 +316,89 @@ func (m *matcher) match(i int32) bool {
 	}
 	for k := range m.q.terms {
 		t := &m.q.terms[k]
-		var ok bool
-		switch t.kind {
-		case tSub:
-			h := ""
-			if m.o.Path {
-				h = getPath()
-			} else {
-				h = getName()
-			}
-			if m.o.WholeWord {
-				ok = containsWord(h, t.s)
-			} else {
-				ok = strings.Contains(h, t.s)
-			}
-		case tWild:
-			if m.o.Path {
-				ok = wildMatch(t.s, getPath())
-			} else {
-				ok = wildMatch(t.s, getName())
-			}
-		case tPath:
-			if m.o.WholeWord {
-				ok = containsWord(getPath(), t.s)
-			} else {
-				ok = strings.Contains(getPath(), t.s)
-			}
-		case tPathWild:
-			ok = wildMatch(t.s, getPath())
-		case tExt:
-			if fl&fDir == 0 {
-				e := extOf(idx.lowers[i])
-				for _, x := range t.exts {
-					if x == e || (strings.ContainsAny(x, "*?") && wildMatch(x, e)) {
-						ok = true
-						break
-					}
-				}
-			}
-		case tRegex:
-			target := idx.names[i]
-			if m.o.Path {
-				target = idx.pathFrom(i, idx.names)
-			}
-			ok = t.re.MatchString(target)
-		}
-		if ok == t.neg {
+		if m.termOK(t, i, fl, getName, getPath) == t.neg {
 			return false
 		}
 	}
 	return true
+}
+
+func (m *matcher) lowerPath(i int32) string { return m.idx.pathFrom(i, m.idx.lowers) }
+
+func (m *matcher) termOK(t *term, i int32, fl uint8, getName, getPath func() string) bool {
+	idx := m.idx
+	var ok bool
+	switch t.kind {
+	case tOr:
+		for k := range t.alts {
+			a := &t.alts[k]
+			if m.termOK(a, i, fl, getName, getPath) {
+				return true
+			}
+		}
+		return false
+	case tDrive:
+		ok = strings.HasPrefix(m.lowerPath(i), t.s)
+	case tParent:
+		if p := idx.parents[i]; p >= 0 {
+			ok = m.lowerPath(p) == t.s
+		}
+	case tUnder:
+		ok = strings.HasPrefix(m.lowerPath(i), t.s)
+	case tStart:
+		ok = strings.HasPrefix(getName(), t.s)
+	case tEnd:
+		n := getName()
+		if fl&fDir == 0 && !strings.Contains(t.s, ".") {
+			if d := strings.LastIndexByte(n, '.'); d > 0 {
+				n = n[:d]
+			}
+		}
+		ok = strings.HasSuffix(n, t.s)
+	case tSub:
+		h := ""
+		if m.o.Path {
+			h = getPath()
+		} else {
+			h = getName()
+		}
+		if m.o.WholeWord {
+			ok = containsWord(h, t.s)
+		} else {
+			ok = strings.Contains(h, t.s)
+		}
+	case tWild:
+		if m.o.Path {
+			ok = wildMatch(t.s, getPath())
+		} else {
+			ok = wildMatch(t.s, getName())
+		}
+	case tPath:
+		if m.o.WholeWord {
+			ok = containsWord(getPath(), t.s)
+		} else {
+			ok = strings.Contains(getPath(), t.s)
+		}
+	case tPathWild:
+		ok = wildMatch(t.s, getPath())
+	case tExt:
+		if fl&fDir == 0 {
+			e := extOf(idx.lowers[i])
+			for _, x := range t.exts {
+				if x == e || (strings.ContainsAny(x, "*?") && wildMatch(x, e)) {
+					ok = true
+					break
+				}
+			}
+		}
+	case tRegex:
+		target := idx.names[i]
+		if m.o.Path {
+			target = idx.pathFrom(i, idx.names)
+		}
+		ok = t.re.MatchString(target)
+	}
+	return ok
 }
 
 // Sort / column ids
@@ -352,7 +459,7 @@ func (idx *Index) Search(text string, o SearchOptions, gen int64, cur *atomic.In
 	out.Note = q.err
 	idx.mu.RLock()
 	m := newMatcher(idx, q, o)
-	all := len(q.terms) == 0 && q.re == nil && !q.onlyDirs && !q.onlyFiles
+	all := len(q.terms) == 0 && q.re == nil && !q.onlyDirs && !q.onlyFiles // meta terms are applied afterwards
 	order := idx.order
 	p := runtime.NumCPU()
 	if len(order) < 20000 {
@@ -395,6 +502,50 @@ func (idx *Index) Search(text string, o SearchOptions, gen int64, cur *atomic.In
 	res := make([]int32, 0, total)
 	for _, pt := range parts {
 		res = append(res, pt...)
+	}
+
+	if len(q.meta) > 0 {
+		paths := make([]string, len(res))
+		for k, i := range res {
+			paths[k] = idx.pathNoLock(i, false)
+		}
+		idx.mu.RUnlock()
+		keep := make([]bool, len(res))
+		var next atomic.Int64
+		var wg3 sync.WaitGroup
+		for w := 0; w < runtime.NumCPU()*2; w++ {
+			wg3.Add(1)
+			go func() {
+				defer wg3.Done()
+				for {
+					k := int(next.Add(1) - 1)
+					if k >= len(paths) || (k&1023 == 0 && cur.Load() != gen) {
+						return
+					}
+					fi := statPath(paths[k])
+					ok := true
+					for t := range q.meta {
+						if !q.meta[t].match(fi) {
+							ok = false
+							break
+						}
+					}
+					keep[k] = ok
+				}
+			}()
+		}
+		wg3.Wait()
+		if cur.Load() != gen {
+			return out, false
+		}
+		kept := res[:0]
+		for k, i := range res {
+			if keep[k] {
+				kept = append(kept, i)
+			}
+		}
+		res = kept
+		idx.mu.RLock()
 	}
 
 	var keys []string

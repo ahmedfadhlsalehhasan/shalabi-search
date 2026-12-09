@@ -8,15 +8,18 @@ Identity values come from Partner Center > your app > Product identity:
   MSIX_PUBLISHER                Package/Identity/Publisher      e.g. CN=1A2B3C4D-....
   MSIX_PUBLISHER_DISPLAY_NAME   Package/Properties/PublisherDisplayName
 
-The package is stored uncompressed (like `makeappx pack /nc`), so the block
-map lists SHA-256 hashes of each 64 KiB block without compressed sizes.
+Files are compressed the way makeappx does it: each 64 KiB block is deflated
+on its own (full flush at every block boundary), and the block map records the
+SHA-256 of each uncompressed block together with its compressed size.
 """
 import argparse
 import base64
 import hashlib
 import os
 import sys
+import struct
 import zipfile
+import zlib
 from xml.sax.saxutils import escape, quoteattr
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -82,18 +85,32 @@ def main():
         files.append(("Assets/" + f, data))
     files.append(("AppxManifest.xml", manifest))
 
+    def deflate_blocks(data):
+        c = zlib.compressobj(9, zlib.DEFLATED, -15)
+        out, sizes = [], []
+        n = max(1, (len(data) + BLOCK - 1) // BLOCK)
+        for i in range(n):
+            chunk = data[i * BLOCK:(i + 1) * BLOCK]
+            part = c.compress(chunk) + c.flush(zlib.Z_FINISH if i == n - 1 else zlib.Z_FULL_FLUSH)
+            out.append(part)
+            sizes.append(len(part))
+        return b"".join(out), sizes
+
+    entries = []  # (name, raw, stored_bytes, method)
     bm = ['<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
           '<BlockMap xmlns="http://schemas.microsoft.com/appx/2010/blockmap" '
           'HashMethod="http://www.w3.org/2001/04/xmlenc#sha256">']
     for name, data in files:
+        comp, sizes = deflate_blocks(data)
         lfh = 30 + len(name.encode("utf-8"))  # local file header, no extra field
         bm.append('<File Name=%s Size="%d" LfhSize="%d">' % (quoteattr(name.replace("/", "\\")), len(data), lfh))
-        for i in range(0, max(len(data), 1), BLOCK):
-            chunk = data[i:i + BLOCK]
+        for i, sz in enumerate(sizes):
+            chunk = data[i * BLOCK:(i + 1) * BLOCK]
             if not chunk:
                 break
-            bm.append('<Block Hash="%s"/>' % base64.b64encode(hashlib.sha256(chunk).digest()).decode())
+            bm.append('<Block Hash="%s" Size="%d"/>' % (base64.b64encode(hashlib.sha256(chunk).digest()).decode(), sz))
         bm.append("</File>")
+        entries.append((name, data, comp, 8))
     bm.append("</BlockMap>")
     blockmap = "".join(bm).encode("utf-8")
 
@@ -104,22 +121,29 @@ def main():
                      '<Override PartName="/AppxManifest.xml" ContentType="application/vnd.ms-appx.manifest+xml"/>'
                      '<Override PartName="/AppxBlockMap.xml" ContentType="application/vnd.ms-appx.blockmap+xml"/>'
                      '</Types>').encode("utf-8")
+    for name, data in (("AppxBlockMap.xml", blockmap), ("[Content_Types].xml", content_types)):
+        entries.append((name, data, deflate_blocks(data)[0], 8))
 
+    # minimal zip writer: local headers without extra fields, sizes known up front
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    with zipfile.ZipFile(a.out, "w", zipfile.ZIP_STORED) as z:
-        for name, data in files + [("AppxBlockMap.xml", blockmap), ("[Content_Types].xml", content_types)]:
-            zi = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
-            zi.compress_type = zipfile.ZIP_STORED
-            z.writestr(zi, data)
-    # verify the local header sizes recorded in the block map
-    with open(a.out, "rb") as f, zipfile.ZipFile(a.out) as z:
-        for zi in z.infolist():
-            f.seek(zi.header_offset)
-            h = f.read(30)
-            n = int.from_bytes(h[26:28], "little")
-            e = int.from_bytes(h[28:30], "little")
-            if e != 0:
-                sys.exit("unexpected zip extra field in " + zi.filename)
+    dostime, dosdate = 0, ((2026 - 1980) << 9) | (1 << 5) | 1
+    central, off = [], 0
+    with open(a.out, "wb") as f:
+        for name, raw, comp, method in entries:
+            nb = name.encode("utf-8")
+            crc = zlib.crc32(raw) & 0xFFFFFFFF
+            f.write(struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, method, dostime, dosdate,
+                                crc, len(comp), len(raw), len(nb), 0) + nb + comp)
+            central.append(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, method, dostime, dosdate,
+                                       crc, len(comp), len(raw), len(nb), 0, 0, 0, 0, 0, off) + nb)
+            off += 30 + len(nb) + len(comp)
+        cd = b"".join(central)
+        f.write(cd)
+        f.write(struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries), len(cd), off, 0))
+    with zipfile.ZipFile(a.out) as z:
+        bad = z.testzip()
+        if bad:
+            sys.exit("zip check failed at " + bad)
     if a.loose_dir:
         for name, data in files:
             p = os.path.join(a.loose_dir, name)
